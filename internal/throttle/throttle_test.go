@@ -62,76 +62,88 @@ func writeAll(n int) func(http.ResponseWriter) {
 }
 
 func TestActiveLimitPacesTheResponse(t *testing.T) {
-	rec := httptest.NewRecorder()
-	d := serve(context.Background(), New(newSetting(true, 8).get), rec, writeAll(chunk+1_000_000))
-	if d < 900*time.Millisecond || d > 2*time.Second {
-		t.Errorf("1 MB beyond the burst at 8 Mbit/s took %v, want about 1 s", d)
-	}
-	if rec.Body.Len() != chunk+1_000_000 {
-		t.Errorf("body has %d bytes", rec.Body.Len())
-	}
+	synctest.Test(t, func(t *testing.T) {
+		rec := httptest.NewRecorder()
+		d := serve(context.Background(), New(newSetting(true, 8).get), rec, writeAll(chunk+1_000_000))
+		if d < 900*time.Millisecond || d > 1100*time.Millisecond {
+			t.Errorf("1 MB beyond the burst at 8 Mbit/s took %v, want about 1 s", d)
+		}
+		if rec.Body.Len() != chunk+1_000_000 {
+			t.Errorf("body has %d bytes", rec.Body.Len())
+		}
+	})
 }
 
 func TestLimitOffDoesNotWait(t *testing.T) {
-	if d := serve(context.Background(), New(newSetting(false, 1).get), httptest.NewRecorder(), writeAll(5_000_000)); d > 2*time.Second {
-		t.Errorf("5 MB with the limit off took %v", d)
-	}
+	synctest.Test(t, func(t *testing.T) {
+		if d := serve(context.Background(), New(newSetting(false, 1).get), httptest.NewRecorder(), writeAll(5_000_000)); d > 0 {
+			t.Errorf("5 MB with the limit off took %v", d)
+		}
+	})
 }
 
 func TestSwitchingOnSlowsARunningResponse(t *testing.T) {
-	s := newSetting(false, 8)
-	h := &hookWriter{ResponseRecorder: httptest.NewRecorder()}
-	h.afterWrite = func(total int) {
-		if total >= 4*chunk {
-			s.on.Store(true)
+	synctest.Test(t, func(t *testing.T) {
+		s := newSetting(false, 8)
+		h := &hookWriter{ResponseRecorder: httptest.NewRecorder()}
+		h.afterWrite = func(total int) {
+			if total >= 4*chunk {
+				s.on.Store(true)
+			}
 		}
-	}
-	if d := serve(context.Background(), New(s.get), h, writeAll(4*chunk+chunk+1_000_000)); d < 900*time.Millisecond {
-		t.Errorf("response switched on after 256 KiB took %v, want about 1 s for the rest", d)
-	}
+		if d := serve(context.Background(), New(s.get), h, writeAll(4*chunk+chunk+1_000_000)); d < 900*time.Millisecond {
+			t.Errorf("response switched on after 256 KiB took %v, want about 1 s for the rest", d)
+		}
+	})
 }
 
 func TestSwitchingOffSpeedsUpARunningResponse(t *testing.T) {
-	s := newSetting(true, 1)
-	h := &hookWriter{ResponseRecorder: httptest.NewRecorder()}
-	h.afterWrite = func(total int) {
-		if total >= chunk {
-			s.on.Store(false)
+	synctest.Test(t, func(t *testing.T) {
+		s := newSetting(true, 1)
+		h := &hookWriter{ResponseRecorder: httptest.NewRecorder()}
+		h.afterWrite = func(total int) {
+			if total >= chunk {
+				s.on.Store(false)
+			}
 		}
-	}
-	if d := serve(context.Background(), New(s.get), h, writeAll(80*chunk)); d > 2*time.Second {
-		t.Errorf("response switched off after the first chunk took %v, want it to finish at once", d)
-	}
+		if d := serve(context.Background(), New(s.get), h, writeAll(80*chunk)); d > 0 {
+			t.Errorf("response switched off after the first chunk took %v, want it to finish at once", d)
+		}
+	})
 }
 
 func TestChangedRateAppliesToARunningResponse(t *testing.T) {
-	s := newSetting(true, 1)
-	h := &hookWriter{ResponseRecorder: httptest.NewRecorder()}
-	h.afterWrite = func(total int) {
-		if total >= chunk {
-			s.mbit.Store(80)
+	synctest.Test(t, func(t *testing.T) {
+		s := newSetting(true, 1)
+		h := &hookWriter{ResponseRecorder: httptest.NewRecorder()}
+		h.afterWrite = func(total int) {
+			if total >= chunk {
+				s.mbit.Store(80)
+			}
 		}
-	}
-	if d := serve(context.Background(), New(s.get), h, writeAll(chunk+5_000_000)); d > 3*time.Second {
-		t.Errorf("5 MB after raising 1 to 80 Mbit/s took %v, want about 0.5 s", d)
-	}
+		if d := serve(context.Background(), New(s.get), h, writeAll(chunk+5_000_000)); d > 600*time.Millisecond {
+			t.Errorf("5 MB after raising 1 to 80 Mbit/s took %v, want about 0.5 s", d)
+		}
+	})
 }
 
 func TestResponsesShareOneLimit(t *testing.T) {
-	l := New(newSetting(true, 8).get)
-	start := time.Now()
-	done := make(chan struct{})
-	for range 2 {
-		go func() {
-			serve(context.Background(), l, httptest.NewRecorder(), writeAll(500_000))
-			done <- struct{}{}
-		}()
-	}
-	<-done
-	<-done
-	if d := time.Since(start); d < 800*time.Millisecond {
-		t.Errorf("two responses of 500 KB at 8 Mbit/s finished in %v, want about 0.9 s together", d)
-	}
+	synctest.Test(t, func(t *testing.T) {
+		l := New(newSetting(true, 8).get)
+		start := time.Now()
+		done := make(chan struct{})
+		for range 2 {
+			go func() {
+				serve(context.Background(), l, httptest.NewRecorder(), writeAll(500_000))
+				done <- struct{}{}
+			}()
+		}
+		<-done
+		<-done
+		if d := time.Since(start); d < 900*time.Millisecond {
+			t.Errorf("two responses of 500 KB at 8 Mbit/s finished in %v, want about 0.9 s together", d)
+		}
+	})
 }
 
 func TestSmallWritesAreSentAsOneChunk(t *testing.T) {
@@ -147,40 +159,44 @@ func TestSmallWritesAreSentAsOneChunk(t *testing.T) {
 }
 
 func TestSmallWritesBesideARunningDownloadWaitAboutOneChunk(t *testing.T) {
-	l := New(newSetting(true, 8).get)
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
-	go serve(ctx, l, httptest.NewRecorder(), writeAll(10_000_000))
-	time.Sleep(200 * time.Millisecond)
+	synctest.Test(t, func(t *testing.T) {
+		l := New(newSetting(true, 8).get)
+		ctx, cancel := context.WithCancel(context.Background())
+		defer cancel()
+		go serve(ctx, l, httptest.NewRecorder(), writeAll(10_000_000))
+		time.Sleep(200 * time.Millisecond)
 
-	rec := httptest.NewRecorder()
-	d := serve(context.Background(), l, rec, func(w http.ResponseWriter) {
-		for range 100 {
-			w.Write(make([]byte, 600))
+		rec := httptest.NewRecorder()
+		d := serve(context.Background(), l, rec, func(w http.ResponseWriter) {
+			for range 100 {
+				w.Write(make([]byte, 600))
+			}
+		})
+		if d > 200*time.Millisecond {
+			t.Errorf("100 small writes beside a running download took %v, want about one chunk (65 ms)", d)
+		}
+		if rec.Body.Len() != 100*600 {
+			t.Errorf("body has %d bytes", rec.Body.Len())
 		}
 	})
-	if d > 400*time.Millisecond {
-		t.Errorf("100 small writes beside a running download took %v, want about one chunk (65 ms)", d)
-	}
-	if rec.Body.Len() != 100*600 {
-		t.Errorf("body has %d bytes", rec.Body.Len())
-	}
 }
 
 func TestCanceledContextEndsTheWait(t *testing.T) {
-	ctx, cancel := context.WithCancel(context.Background())
-	time.AfterFunc(100*time.Millisecond, cancel)
-	var err, later error
-	d := serve(ctx, New(newSetting(true, 1).get), httptest.NewRecorder(), func(w http.ResponseWriter) {
-		_, err = w.Write(make([]byte, 2_000_000))
-		_, later = w.Write([]byte("more"))
+	synctest.Test(t, func(t *testing.T) {
+		ctx, cancel := context.WithCancel(context.Background())
+		time.AfterFunc(100*time.Millisecond, cancel)
+		var err, later error
+		d := serve(ctx, New(newSetting(true, 1).get), httptest.NewRecorder(), func(w http.ResponseWriter) {
+			_, err = w.Write(make([]byte, 2_000_000))
+			_, later = w.Write([]byte("more"))
+		})
+		if !errors.Is(err, context.Canceled) || !errors.Is(later, context.Canceled) {
+			t.Errorf("writes = %v, %v; want context.Canceled for both", err, later)
+		}
+		if d > 150*time.Millisecond {
+			t.Errorf("canceled response returned after %v", d)
+		}
 	})
-	if !errors.Is(err, context.Canceled) || !errors.Is(later, context.Canceled) {
-		t.Errorf("writes = %v, %v; want context.Canceled for both", err, later)
-	}
-	if d > time.Second {
-		t.Errorf("canceled response returned after %v", d)
-	}
 }
 
 func TestFlushSendsTheBufferAndTheOriginalWriterStaysHidden(t *testing.T) {
@@ -219,12 +235,14 @@ func startDownloads(t *testing.T, l *Limiter, n, size int) (wait func() time.Dur
 }
 
 func TestSwitchingOffReachesEveryWaitingResponse(t *testing.T) {
-	s := newSetting(true, 1)
-	wait := startDownloads(t, New(s.get), 10, 200_000)
-	s.on.Store(false)
-	if d := wait(); d > 300*time.Millisecond {
-		t.Errorf("ten downloads finished %v after the limit was switched off, want at once", d)
-	}
+	synctest.Test(t, func(t *testing.T) {
+		s := newSetting(true, 1)
+		wait := startDownloads(t, New(s.get), 10, 200_000)
+		s.on.Store(false)
+		if d := wait(); d > 30*time.Millisecond {
+			t.Errorf("ten downloads finished %v after the limit was switched off, want at once", d)
+		}
+	})
 }
 
 func TestRateChangeReachesEveryWaitingResponse(t *testing.T) {
@@ -232,88 +250,98 @@ func TestRateChangeReachesEveryWaitingResponse(t *testing.T) {
 		s := newSetting(true, 1)
 		wait := startDownloads(t, New(s.get), 10, 1_000_000)
 		s.mbit.Store(80)
-		if d := wait(); d > 2*time.Second {
+		if d := wait(); d > 1200*time.Millisecond {
 			t.Errorf("ten downloads of 1 MB took %v after raising 1 to 80 Mbit/s, want about 1 s", d)
 		}
 	})
 }
 
 func TestSmallResponseBesideTenDownloadsGetsItsShare(t *testing.T) {
-	l := New(newSetting(true, 1).get)
-	startDownloads(t, l, 10, 2_000_000)
-	rec := httptest.NewRecorder()
-	if d := serve(context.Background(), l, rec, writeAll(6000)); d > 1200*time.Millisecond {
-		t.Errorf("a 6 KB page beside ten downloads at 1 Mbit/s took %v, want about its fair share of 0.5 s", d)
-	}
-	if rec.Body.Len() != 6000 {
-		t.Errorf("body has %d bytes", rec.Body.Len())
-	}
+	synctest.Test(t, func(t *testing.T) {
+		l := New(newSetting(true, 1).get)
+		startDownloads(t, l, 10, 2_000_000)
+		rec := httptest.NewRecorder()
+		if d := serve(context.Background(), l, rec, writeAll(6000)); d > 700*time.Millisecond {
+			t.Errorf("a 6 KB page beside ten downloads at 1 Mbit/s took %v, want about its fair share of 0.5 s", d)
+		}
+		if rec.Body.Len() != 6000 {
+			t.Errorf("body has %d bytes", rec.Body.Len())
+		}
+	})
 }
 
 func TestSwitchingOffWakesAResponseWaitingForAWholeChunk(t *testing.T) {
-	s := newSetting(true, 1)
-	l := New(s.get)
-	serve(context.Background(), l, httptest.NewRecorder(), writeAll(chunk))
-	done := make(chan struct{})
-	go func() {
+	synctest.Test(t, func(t *testing.T) {
+		s := newSetting(true, 1)
+		l := New(s.get)
 		serve(context.Background(), l, httptest.NewRecorder(), writeAll(chunk))
-		close(done)
-	}()
-	time.Sleep(50 * time.Millisecond)
-	start := time.Now()
-	s.on.Store(false)
-	<-done
-	if d := time.Since(start); d > 250*time.Millisecond {
-		t.Errorf("a response waiting about 0.5 s for its chunk finished %v after the limit was switched off, want at once", d)
-	}
+		done := make(chan struct{})
+		go func() {
+			serve(context.Background(), l, httptest.NewRecorder(), writeAll(chunk))
+			close(done)
+		}()
+		time.Sleep(50 * time.Millisecond)
+		start := time.Now()
+		s.on.Store(false)
+		<-done
+		if d := time.Since(start); d > 30*time.Millisecond {
+			t.Errorf("a response waiting about 0.5 s for its chunk finished %v after the limit was switched off, want at once", d)
+		}
+	})
 }
 
 func TestDownloadsProgressBesideAFloodOfSmallResponses(t *testing.T) {
-	l := New(newSetting(true, 8).get)
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
-	for range 3 {
-		go func() {
-			for ctx.Err() == nil {
-				serve(ctx, l, httptest.NewRecorder(), writeAll(2000))
-			}
-		}()
-	}
-
-	done := make(chan struct{}, 10)
-	for range 10 {
-		go func() {
-			serve(ctx, l, httptest.NewRecorder(), writeAll(100_000))
-			done <- struct{}{}
-		}()
-	}
-	timeout := time.After(8 * time.Second)
-	for i := range 10 {
-		select {
-		case <-done:
-		case <-timeout:
-			t.Fatalf("only %d of 10 downloads of 100 KB finished within 8 s beside a flood of small responses at 8 Mbit/s", i)
+	synctest.Test(t, func(t *testing.T) {
+		l := New(newSetting(true, 8).get)
+		ctx, cancel := context.WithCancel(context.Background())
+		defer cancel()
+		for range 3 {
+			go func() {
+				for ctx.Err() == nil {
+					serve(ctx, l, httptest.NewRecorder(), writeAll(2000))
+				}
+			}()
 		}
-	}
+
+		done := make(chan struct{}, 10)
+		for range 10 {
+			go func() {
+				serve(ctx, l, httptest.NewRecorder(), writeAll(100_000))
+				done <- struct{}{}
+			}()
+		}
+		timeout := time.After(8 * time.Second)
+		for i := range 10 {
+			select {
+			case <-done:
+			case <-timeout:
+				t.Fatalf("only %d of 10 downloads of 100 KB finished within 8 s beside a flood of small responses at 8 Mbit/s", i)
+			}
+		}
+	})
 }
 
 func TestCanceledResponseGivesItsTokensBack(t *testing.T) {
-	l := New(newSetting(true, 1).get)
-	serve(context.Background(), l, httptest.NewRecorder(), writeAll(chunk))
-	ctx, cancel := context.WithCancel(context.Background())
-	time.AfterFunc(300*time.Millisecond, cancel)
-	serve(ctx, l, httptest.NewRecorder(), writeAll(chunk))
+	synctest.Test(t, func(t *testing.T) {
+		l := New(newSetting(true, 1).get)
+		serve(context.Background(), l, httptest.NewRecorder(), writeAll(chunk))
+		ctx, cancel := context.WithCancel(context.Background())
+		time.AfterFunc(300*time.Millisecond, cancel)
+		serve(ctx, l, httptest.NewRecorder(), writeAll(chunk))
 
-	if d := serve(context.Background(), l, httptest.NewRecorder(), writeAll(30_000)); d > 120*time.Millisecond {
-		t.Errorf("30 KB right after a canceled response had collected about 37 KB took %v, want at once", d)
-	}
+		if d := serve(context.Background(), l, httptest.NewRecorder(), writeAll(30_000)); d > 0 {
+			t.Errorf("30 KB right after a canceled response had collected about 37 KB took %v, want at once", d)
+		}
+	})
 }
 
 func TestHighRateIsReached(t *testing.T) {
-	d := serve(context.Background(), New(newSetting(true, 400).get), httptest.NewRecorder(), writeAll(10_000_000))
-	if d < 150*time.Millisecond || d > 2500*time.Millisecond {
-		t.Errorf("10 MB at 400 Mbit/s took %v, want about 0.2 s", d)
-	}
+	synctest.Test(t, func(t *testing.T) {
+		d := serve(context.Background(), New(newSetting(true, 400).get), httptest.NewRecorder(), writeAll(10_000_000))
+		if d < 150*time.Millisecond || d > 250*time.Millisecond {
+			t.Errorf("10 MB at 400 Mbit/s took %v, want about 0.2 s", d)
+		}
+	})
 }
 
 type fakePace struct {
@@ -399,25 +427,29 @@ func TestAWaiterThatAlwaysWakesSecondGetsItsShare(t *testing.T) {
 }
 
 func TestManyConnectionsOfOneClientEachGetOneShare(t *testing.T) {
-	l := New(newSetting(true, 8).get)
-	startDownloads(t, l, 20, 100_000_000)
-	d := serve(context.Background(), l, httptest.NewRecorder(), writeAll(20_000))
-	if d < 200*time.Millisecond || d > 1200*time.Millisecond {
-		t.Errorf("a 20 KB page beside 20 downloads at 8 Mbit/s took %v, want about one share in 21 (0.42 s)", d)
-	}
+	synctest.Test(t, func(t *testing.T) {
+		l := New(newSetting(true, 8).get)
+		startDownloads(t, l, 20, 100_000_000)
+		d := serve(context.Background(), l, httptest.NewRecorder(), writeAll(20_000))
+		if d < 350*time.Millisecond || d > 550*time.Millisecond {
+			t.Errorf("a 20 KB page beside 20 downloads at 8 Mbit/s took %v, want about one share in 21 (0.42 s)", d)
+		}
+	})
 }
 
 func TestHeadIsNotPaced(t *testing.T) {
-	l := New(newSetting(true, 1).get)
-	h := l.Handler(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { w.Write(make([]byte, 200_000)) }), nil)
-	start := time.Now()
-	h.ServeHTTP(httptest.NewRecorder(), httptest.NewRequest(http.MethodHead, "/", nil))
-	if d := time.Since(start); d > 100*time.Millisecond {
-		t.Errorf("HEAD whose handler writes 200 KB took %v at 1 Mbit/s, want no wait", d)
-	}
-	if d := serve(context.Background(), l, httptest.NewRecorder(), writeAll(chunk)); d > 100*time.Millisecond {
-		t.Errorf("a full chunk right after the HEAD waited %v, want the bucket untouched", d)
-	}
+	synctest.Test(t, func(t *testing.T) {
+		l := New(newSetting(true, 1).get)
+		h := l.Handler(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { w.Write(make([]byte, 200_000)) }), nil)
+		start := time.Now()
+		h.ServeHTTP(httptest.NewRecorder(), httptest.NewRequest(http.MethodHead, "/", nil))
+		if d := time.Since(start); d > 0 {
+			t.Errorf("HEAD whose handler writes 200 KB took %v at 1 Mbit/s, want no wait", d)
+		}
+		if d := serve(context.Background(), l, httptest.NewRecorder(), writeAll(chunk)); d > 0 {
+			t.Errorf("a full chunk right after the HEAD waited %v, want the bucket untouched", d)
+		}
+	})
 }
 
 func TestStatusAndHeadersAreFixedByTheFirstWrite(t *testing.T) {
@@ -434,30 +466,34 @@ func TestStatusAndHeadersAreFixedByTheFirstWrite(t *testing.T) {
 }
 
 func TestASecondClientGetsHalfBesideManyDownloadsOfAnother(t *testing.T) {
-	l := New(newSetting(true, 8).get)
-	ctx, cancel := context.WithCancel(context.Background())
-	t.Cleanup(cancel)
-	for range 20 {
-		go serveAs(ctx, l, "a", httptest.NewRecorder(), writeAll(100_000_000))
-	}
-	time.Sleep(500 * time.Millisecond)
-	d := serveAs(context.Background(), l, "b", httptest.NewRecorder(), writeAll(400_000))
-	if d < 600*time.Millisecond || d > 1500*time.Millisecond {
-		t.Errorf("400 KB of client b beside 20 downloads of client a at 8 Mbit/s took %v, want about half the rate (0.8 s)", d)
-	}
+	synctest.Test(t, func(t *testing.T) {
+		l := New(newSetting(true, 8).get)
+		ctx, cancel := context.WithCancel(context.Background())
+		t.Cleanup(cancel)
+		for range 20 {
+			go serveAs(ctx, l, "a", httptest.NewRecorder(), writeAll(100_000_000))
+		}
+		time.Sleep(500 * time.Millisecond)
+		d := serveAs(context.Background(), l, "b", httptest.NewRecorder(), writeAll(400_000))
+		if d < 650*time.Millisecond || d > 1000*time.Millisecond {
+			t.Errorf("400 KB of client b beside 20 downloads of client a at 8 Mbit/s took %v, want about half the rate (0.8 s)", d)
+		}
+	})
 }
 
 func TestTheClientsDownloadsShareItsHalf(t *testing.T) {
-	l := New(newSetting(true, 8).get)
-	ctx, cancel := context.WithCancel(context.Background())
-	t.Cleanup(cancel)
-	go serveAs(ctx, l, "a", httptest.NewRecorder(), writeAll(100_000_000))
-	go serveAs(ctx, l, "b", httptest.NewRecorder(), writeAll(100_000_000))
-	time.Sleep(500 * time.Millisecond)
-	d := serveAs(context.Background(), l, "b", httptest.NewRecorder(), writeAll(200_000))
-	if d < 600*time.Millisecond || d > 1500*time.Millisecond {
-		t.Errorf("200 KB of client b beside its own and one of client a's downloads at 8 Mbit/s took %v, want a quarter of the rate (0.8 s)", d)
-	}
+	synctest.Test(t, func(t *testing.T) {
+		l := New(newSetting(true, 8).get)
+		ctx, cancel := context.WithCancel(context.Background())
+		t.Cleanup(cancel)
+		go serveAs(ctx, l, "a", httptest.NewRecorder(), writeAll(100_000_000))
+		go serveAs(ctx, l, "b", httptest.NewRecorder(), writeAll(100_000_000))
+		time.Sleep(500 * time.Millisecond)
+		d := serveAs(context.Background(), l, "b", httptest.NewRecorder(), writeAll(200_000))
+		if d < 650*time.Millisecond || d > 1000*time.Millisecond {
+			t.Errorf("200 KB of client b beside its own and one of client a's downloads at 8 Mbit/s took %v, want a quarter of the rate (0.8 s)", d)
+		}
+	})
 }
 
 type stepClock struct {
