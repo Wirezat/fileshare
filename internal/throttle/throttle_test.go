@@ -9,6 +9,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 )
 
@@ -227,12 +228,14 @@ func TestSwitchingOffReachesEveryWaitingResponse(t *testing.T) {
 }
 
 func TestRateChangeReachesEveryWaitingResponse(t *testing.T) {
-	s := newSetting(true, 1)
-	wait := startDownloads(t, New(s.get), 10, 1_000_000)
-	s.mbit.Store(80)
-	if d := wait(); d > 2*time.Second {
-		t.Errorf("ten downloads of 1 MB took %v after raising 1 to 80 Mbit/s, want about 1 s", d)
-	}
+	synctest.Test(t, func(t *testing.T) {
+		s := newSetting(true, 1)
+		wait := startDownloads(t, New(s.get), 10, 1_000_000)
+		s.mbit.Store(80)
+		if d := wait(); d > 2*time.Second {
+			t.Errorf("ten downloads of 1 MB took %v after raising 1 to 80 Mbit/s, want about 1 s", d)
+		}
+	})
 }
 
 func TestSmallResponseBesideTenDownloadsGetsItsShare(t *testing.T) {
