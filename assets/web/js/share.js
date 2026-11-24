@@ -120,7 +120,8 @@ function initFilter() {
         if (e.key === "Escape") { input.value = ""; applyFilter(""); }
     });
     document.addEventListener("keydown", e => {
-        if (!(e.ctrlKey || e.metaKey) || e.altKey || e.shiftKey || e.key.toLowerCase() !== "f") return;
+        const isF = e.key.toLowerCase() === "f" || (e.code === "KeyF" && /^[^\x00-\x7f]$/.test(e.key));
+        if (!(e.ctrlKey || e.metaKey) || e.altKey || e.shiftKey || !isF) return;
         if ($("lightbox") && !$("lightbox").hidden) return;
         e.preventDefault();
         input.focus();
