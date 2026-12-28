@@ -30,6 +30,8 @@
 #file-list.view-table .file-grid  { display: none; }
 
 #file-list.view-cards { padding: var(--gap-card); }
+#file-list { position: relative; }
+#file-list .list-pinned { position: absolute; }
 
 .list-tools {
     display: flex;

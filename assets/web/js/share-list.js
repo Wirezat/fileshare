@@ -52,6 +52,8 @@ function applyCardRatio(box, ar) {
 function cardNode(entry, index) {
     const card = Object.assign(document.createElement("li"), { className: "file-card" });
     card.dataset.index = String(index);
+    card.setAttribute("aria-setsize", String(listing.visible.length));
+    card.setAttribute("aria-posinset", String(index + 1));
     const preview = entry.dir ? entryLink(entry) : document.createElement("div");
     preview.className = "card-preview card-preview-icon";
     if (!entry.dir && entry.ar > 0) applyCardRatio(preview, entry.ar);
@@ -78,6 +80,7 @@ function cardNode(entry, index) {
 function rowNode(entry, index) {
     const row = Object.assign(document.createElement("tr"), { className: "file-row" });
     row.dataset.index = String(index);
+    row.setAttribute("aria-rowindex", String(index + 2));
     const cell = (className, ...children) => {
         const td = Object.assign(document.createElement("td"), { className });
         td.append(...children);
@@ -185,6 +188,29 @@ function dropNode(index) {
     listView.nodes.delete(index);
 }
 
+/* Takes a node outside the window out of the layout and puts it at top in #file-list, width pixels wide. */
+function pinNode(node, top, width) {
+    node.classList.add("list-pinned");
+    node.style.top = top + "px";
+    node.style.width = width + "px";
+}
+
+/* Puts a pinned node back into the layout. */
+function unpinNode(node) {
+    node.classList.remove("list-pinned");
+    node.style.width = node.style.top = "";
+}
+
+/* Scrolls to the pinned node around el and renders the window there, so that its neighbors can take the focus. */
+function revealPinned(el) {
+    const node = el.closest?.(".list-pinned");
+    if (!node) return;
+    const { container } = shownList();
+    const scroller = listScroller();
+    scroller.scrollTop = listTopOf(container, scroller) + listView.tops[Math.floor(Number(node.dataset.index) / listView.columns)];
+    renderWindow();
+}
+
 /* Measures the shown view on a probe node of the first entry and computes the row offsets: every row as high
    as the probe, in the natural card format as high as its highest card by the aspect ratios of the entries. */
 function measureList(container, table) {
@@ -214,8 +240,8 @@ function relayoutList() {
     scheduleWindow();
 }
 
-/* Renders the entries of listing.visible that fall into the window of the shown view and removes the rest;
-   when listView.stale it re-measures and keeps the first visible entry where it was. */
+/* Renders the entries of listing.visible that fall into the window of the shown view and removes the rest, except
+   for the one that holds the focus; when listView.stale it re-measures and keeps the first visible entry where it was. */
 function renderWindow() {
     const { container, table } = shownList();
     if (!container || !listing.visible.length) return;
@@ -239,29 +265,40 @@ function renderWindow() {
     }
     const { first, last } = listWindow(scrollTop, scroller.clientHeight, listTop, tops, LIST_BUFFER_ROWS);
     const from = first * columns, to = Math.min(listing.visible.length, (last + 1) * columns);
-    for (const index of [...nodes.keys()]) if (index < from || index >= to) dropNode(index);
-    const keptFrom = nodes.size ? Math.min(...nodes.keys()) : Infinity;
-    const make = table ? rowNode : cardNode;
-    const head = [], tail = [];
-    for (let i = from; i < to; i++) {
-        if (nodes.has(i)) continue;
-        const node = make(listing.visible[i], i);
-        nodes.set(i, node);
-        (i < keptFrom ? head : tail).push(node);
-    }
-    const above = tops[first], below = Math.max(0, tops[rows] - tops[last + 1]);
+    const focused = document.activeElement?.closest("[data-index]");
+    const focusedWidth = focused?.getBoundingClientRect().width;
+    const pinTop = container.getBoundingClientRect().top - $("file-list").getBoundingClientRect().top;
+    let previous = null;
     if (table) {
         listView.top ??= spacerRow();
         listView.bottom ??= spacerRow();
         if (!listView.top.isConnected) container.prepend(listView.top);
+        previous = listView.top;
+    }
+    for (const [index, node] of [...nodes]) {
+        if (index >= from && index < to) unpinNode(node);
+        else if (node !== focused) dropNode(index);
+        else {
+            pinNode(node, pinTop + tops[Math.floor(index / columns)], focusedWidth);
+            if (index < from) previous = node;
+        }
+    }
+    const make = table ? rowNode : cardNode;
+    for (let i = from; i < to; i++) {
+        let node = nodes.get(i);
+        if (!node) {
+            node = make(listing.visible[i], i);
+            nodes.set(i, node);
+            if (previous) previous.after(node); else container.prepend(node);
+        }
+        previous = node;
+    }
+    const above = tops[first], below = Math.max(0, tops[rows] - tops[last + 1]);
+    if (table) {
         listView.top.firstChild.style.height = above + "px";
-        listView.top.after(...head);
-        if (listView.bottom.isConnected) listView.bottom.before(...tail); else container.append(...tail);
         if (below) { listView.bottom.firstChild.style.height = below + "px"; container.append(listView.bottom); }
         else listView.bottom.remove();
     } else {
-        container.prepend(...head);
-        container.append(...tail);
         container.style.paddingTop = above + "px";
         container.style.paddingBottom = below + "px";
     }
@@ -284,6 +321,7 @@ function renderList() {
     grid.replaceChildren();
     body.replaceChildren();
     grid.style.paddingTop = grid.style.paddingBottom = "";
+    body.closest("table").setAttribute("aria-rowcount", String(listing.visible.length + 1));
     listView.tops = null;
     listView.stale = false;
     const { container } = shownList();
@@ -295,13 +333,15 @@ function renderList() {
     if (empty) empty.hidden = listing.visible.length > 0;
 }
 
-/* Re-renders the window on scrolling and when the scroller resizes; re-measures it, keeping the first
-   visible entry in place, when the list changes width. */
+/* Re-renders the window on scrolling, when a pinned node loses the focus and when the scroller resizes; re-measures it,
+   keeping the first visible entry in place, when the list changes width. */
 function initListWindow() {
     const list = $("file-list");
     if (!list) return;
     const scroller = listScroller();
     scroller.addEventListener("scroll", scheduleWindow, { passive: true });
+    list.addEventListener("focusout", e => { if (e.target.closest(".list-pinned")) scheduleWindow(); });
+    list.addEventListener("keydown", e => { if (e.key === "Tab" || e.key === "Enter") revealPinned(e.target); });
     const observer = new ResizeObserver(entries => {
         for (const entry of entries) {
             const width = Math.round(entry.contentRect.width);
