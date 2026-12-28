@@ -60,7 +60,7 @@ Forgot the password? Set `"admin_password": ""` in `data.json`; a new setup code
 - **Symlinks are followed** and **dot-files are shared.** Keep `.env`, `.git` and the like out of shared folders, and don't let untrusted people write into them.
 - **Installed with `sudo`**, the service user can read and write nearly every file on the system through fileshare. Don't make your login user the service user.
 - **Behind a reverse proxy**, pass the client address in `X-Forwarded-For`, or all visitors share one download limit.
-- **`edit` shares** let anyone with the link overwrite the documents in them.
+- **`edit` shares** let anyone with the link overwrite the Office documents and text files in them.
 
 ## Updates and backups
 
